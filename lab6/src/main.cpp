@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstring>
 #include <fstream>
@@ -26,7 +27,7 @@ int main(int argc, char *argv[])
     MPI_Comm_size(MPI_COMM_WORLD, &proc_num);
     MPI_Comm_rank(MPI_COMM_WORLD, &proc_rank);
 
-    size_t n = 10;
+    size_t n = 1000;
     std::vector<int> graph;
     std::vector<int> expected_graph;
 
@@ -118,6 +119,9 @@ int main(int argc, char *argv[])
     size_t first_row = base * static_cast<size_t>(proc_rank) + std::min(static_cast<size_t>(proc_rank), rem);
     std::vector<int> k_row(n);
 
+    MPI_Barrier(MPI_COMM_WORLD);
+    double start = MPI_Wtime();
+
     for (size_t k = 0; k < n; ++k)
     {
         int my_owner = -1;
@@ -156,6 +160,17 @@ int main(int argc, char *argv[])
         0,
         MPI_COMM_WORLD
     );
+
+    double end = MPI_Wtime();
+
+    if (proc_rank == 0)
+    {
+        double duration_ms = (end - start) * 1000.0;
+
+        std::ofstream csv("results.csv", std::ios::app);
+        if (csv.is_open())
+            csv << proc_num << "," << n << "," << duration_ms << "\n";
+    }
 
     if (test_mode && proc_rank == 0)
     {

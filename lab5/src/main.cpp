@@ -87,7 +87,7 @@ void psrs_sort(std::vector<double> &arr, int num_threads)
         std::sort(result.begin() + class_starts[tid], result.begin() + class_starts[tid] + class_sizes[tid]);
     }
 
-    arr = std::move(result);
+    arr = std::move(result);                                                                                          
 }
 
 bool check_sorted(const std::vector<double> &arr)

@@ -6,10 +6,20 @@
 #include <omp.h>
 #include <random>
 #include <span>
+#include <string>
+#include <sys/resource.h>
 #include <vector>
 
 const int RUNS = 10;
 constexpr double eps = 1e-6;
+
+long get_peak_rss_kb()
+{
+    rusage usage{};
+    if (getrusage(RUSAGE_SELF, &usage) == 0)
+        return usage.ru_maxrss;
+    return 0;
+}
 
 // lent multithread matrix dot
 std::vector<double> dot_lent(std::span<const double> m1, std::span<const double> m2, size_t m, size_t n, size_t l, int len_k)
@@ -63,10 +73,10 @@ bool check_equality(std::span<const double> v1, std::span<const double> v2)
     if (v1.size() != v2.size())
         return false;
 
-    constexpr double eps = 1e-3;
+    constexpr double check_eps = 1e-3;
 
     for (size_t i = 0; i < v1.size(); ++i)
-        if (std::abs(v1[i] - v2[i]) > eps)
+        if (std::abs(v1[i] - v2[i]) > check_eps)
         {
             std::cerr << "Mismatch at index " << i << ": " << v1[i] << " != " << v2[i] << "\n";
             return false;
@@ -74,15 +84,19 @@ bool check_equality(std::span<const double> v1, std::span<const double> v2)
     return true;
 }
 
-int main()
+int main(int argc, char **argv)
 {
+    int t_c = 8;
+    if (argc >= 2)
+        t_c = std::max(1, std::stoi(argv[1]));
+
     // Init
     size_t m = 1500;
     size_t l = 1500;
     size_t n = 1500;
 
     int len_k = 128;
-    int block_size = 64;
+    size_t block_size = 64;
 
     std::vector<double> m1(m * l, 0.0);
     std::vector<double> m2(l * n, 0.0);
@@ -99,50 +113,47 @@ int main()
         for (size_t j = 0; j < n; ++j)
             m2[i * n + j] = dis(gen);
 
-    // Run
-    int thread_count[] = { 1, 2, 4, 6, 8, 12, 16, 32 };
+    double log_time_sum1 = 0.0;
+    double log_time_sum2 = 0.0;
 
-    auto out = std::ofstream("bin/stat.csv");
+    omp_set_num_threads(t_c);
+
+    for (size_t run_c = 0; run_c < RUNS; ++run_c)
+    {
+        auto start_r = std::chrono::steady_clock::now();
+        auto res_r = dot_lent(std::span(m1), std::span(m2), m, n, l, len_k);
+        auto end_r = std::chrono::steady_clock::now();
+        auto dur_r = std::chrono::duration_cast<std::chrono::microseconds>(end_r - start_r);
+
+        auto start_c = std::chrono::steady_clock::now();
+        auto res_c = dot_block(std::span(m1), std::span(m2), m, n, l, block_size);
+        auto end_c = std::chrono::steady_clock::now();
+        auto dur_c = std::chrono::duration_cast<std::chrono::microseconds>(end_c - start_c);
+
+        log_time_sum1 += std::log(std::max(static_cast<double>(dur_r.count()), 1.0));
+        log_time_sum2 += std::log(std::max(static_cast<double>(dur_c.count()), 1.0));
+
+        if (!check_equality(std::span(res_r), std::span(res_c)))
+        {
+            std::cout << "Mismatch!!!\n";
+            return 1;
+        }
+    }
+
+    long max_rss_kb = get_peak_rss_kb();
+    double mean1 = std::exp(log_time_sum1 / RUNS);
+    double mean2 = std::exp(log_time_sum2 / RUNS);
+
+    std::ofstream out("bin/stat.csv", std::ios::app);
     if (!out.is_open())
         return 1;
-    out << "Threads,Time_lent,Time_blocks\n";
 
-    for (const int &t_c : thread_count)
-    {
-        double log_time_sum1 = 0.0;
-        double log_time_sum2 = 0.0;
+    out.seekp(0, std::ios::end);
+    if (out.tellp() == 0)
+        out << "Threads,Time_lent,Time_blocks,Max_RSS_KB\n";
 
-        for (size_t run_c = 0; run_c < RUNS; ++run_c)
-        {
-            omp_set_num_threads(t_c);
-
-            auto start_r = std::chrono::steady_clock::now();
-            auto res_r = dot_lent(std::span(m1), std::span(m2), m, n, l, len_k);
-            auto end_r = std::chrono::steady_clock::now();
-            auto dur_r = std::chrono::duration_cast<std::chrono::microseconds>(end_r - start_r);
-
-            auto start_c = std::chrono::steady_clock::now();
-            auto res_c = dot_block(std::span(m1), std::span(m2), m, n, l, block_size);
-            auto end_c = std::chrono::steady_clock::now();
-            auto dur_c = std::chrono::duration_cast<std::chrono::microseconds>(end_c - start_c);
-
-            log_time_sum1 += std::log(static_cast<double>(dur_r.count()));
-            log_time_sum2 += std::log(static_cast<double>(dur_c.count()));
-
-            if (check_equality(std::span(res_r), std::span(res_c)))
-                continue;
-            else
-            {
-                std::cout << "Mismatch!!!\n";
-                return 1;
-            }
-        }
-
-        double mean1 = std::exp(log_time_sum1 / RUNS);
-        double mean2 = std::exp(log_time_sum2 / RUNS);
-
-        out << t_c << "," << mean1 << "," << mean2 << "\n";
-    }
+    out << t_c << "," << mean1 << "," << mean2 << "," << max_rss_kb << "\n";
+    std::cout << "Threads=" << t_c << " lent=" << mean1 << " us block=" << mean2 << " us max_rss=" << max_rss_kb << " KB\n";
 
     return 0;
 }
